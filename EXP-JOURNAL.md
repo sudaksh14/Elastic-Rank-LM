@@ -29,6 +29,7 @@ Rules
 | E10 | Scalarization / non-convexity probe (RQ1 gate) | PLANNED | E8 | DAS-6 | 10–20 | 2026-10-06 |
 | S0 | Spectral diagnostics: SVD vs DCT / Haar / KLT at equal bits, no training | DONE (2026-11-15): DCT gate failed; KLT upper bound positive | — | hipster capacity (CPU) + performance (1 GPU) | ≤4 | 2026-11-13 |
 | S0b | Spectral diagnostics, shared absorbable residual rotation, held-out error | DONE (2026-11-17): rule not met (GPT-2 9/24, TinyLlama 22/42); width alone loses, shared rank wins at low budget | S0 | hipster capacity, 1 x L4 | ≤2 | 2026-12-03 |
+| S0c | One global residual width + rank allocated across layers (fixes S0b's per-layer rho and capped grid) | QUEUED (hipster 409507 smoke → 409508) | S0b | hipster capacity, 1 x L4 | ≤1 | 2026-12-03 |
 | F1 | Final ViT fronts | PLANNED | E4b, E5, E6 | DAS-6 | TBD | 2026-10-06 |
 | F2 | Final edge deployment | PLANNED | E7 | Jetson | 0 | 2026-10-06 |
 | F3 | Final LM fronts | PLANNED | E8–E10 | DAS-6 | TBD | 2026-10-06 |
@@ -435,6 +436,26 @@ Rules
 - **Decision rule:** continue to S1 (perplexity of the composed model, untrained) only if a shared-basis method beats DataSVD on held-out error in most (layer type, budget) cells and in most layers; otherwise stop the rank × width direction and fall back to idea B.
 - **Decision (proposed, 2026-12-03, awaiting user):** stop the width variant (slice/selection) of the rank × width direction. Do not stop residual narrowing combined with rank yet: run S0c (fixed grid, one global ρ per model) before committing to S1.
 - **Limits to keep in mind:** error is per layer and independent (residual width is really one number for the whole network, and errors compound); no perplexity; attention head structure and RoPE are ignored for q/k selection; GPT-2 uses LayerNorm, so its rotation is not free without the mean-removal rewrite (TinyLlama is the clean case).
+
+### S0c — One global residual width, rank allocated across layers
+- **Status:** QUEUED (2026-12-03: CPU smoke 409507, then GPU 409508 with `--dependency=afterok:409507`)
+- **Date:** submitted 2026-12-03
+- **Hypothesis:** narrowing the residual stream to ONE width ρd < d for the whole network (shared pooled-PCA rotation, absorbable for RMSNorm models), then a Gram-weighted rank factorisation, has lower held-out error than DataSVD (ρ = 1) at the same TOTAL parameter budget. S0b suggested a 2-4% per-layer gain at low budgets (more on GQA k/v), but let each layer pick its own ρ from {0.4, 0.7} only.
+- **Code/config commit:** `6d0befc` (branch `main`), script `spectral/diagnostics_global.py`, jobs `slurm/hipster/s0c_smoke_cpu.sbatch`, `slurm/hipster/s0c_gpu.sbatch`
+- **Command:**
+  ```bash
+  slurm/hipster/sync.sh                                                   # local, Git Bash
+  # on hipster, from /home/skalra/elasticrank/repo
+  sbatch slurm/hipster/s0c_smoke_cpu.sbatch                               # 409507: self-test + GPT-2, 8 layers, CPU
+  sbatch --dependency=afterok:409507 slurm/hipster/s0c_gpu.sbatch          # 409508: GPT-2 (48 layers), TinyLlama (all 154 layers)
+  ```
+- **Hardware:** smoke: `capacity`, 4 CPUs, no GPU, limit 40 min. Main: `capacity`, 1 × L4 24 GB, 16 CPUs, limit 3 h (2x a 1.5 h pessimistic estimate); CUDA module `cuda/12.9.1`; no `--mem`, no `--exclusive`. TF32 off.
+- **Dataset:** as S0b: fit on wikitext-2-raw train (128 × 512 tokens), held-out on validation (64 × 512).
+- **Settings:** global ρ ∈ {0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0}; per layer, ranks on a grid of 23 cost fractions (0.005-1.0 of m·n); total budgets 0.05-0.7. Two allocations at each (ρ, budget): **uniform** (every layer at budget × m·n) and **global** (minimise the sum of per-layer relative train errors under the total budget: Lagrangian sweep + greedy fill, never worse than uniform on train). Also a per-layer-ρ oracle (S0b-like, not realisable) to show how optimistic S0b was. ρ = 1 is checked against an independent DataSVD.
+- **Decision rule (pre-registered):** GO to S1 (perplexity of the composed model, untrained) if, for TinyLlama under the global allocation, the best ρ < 1 (chosen by TRAIN error) lowers mean held-out error by ≥ 3% relative to ρ = 1 at EACH of budgets 0.05, 0.10, 0.20. Otherwise stop the rank × width direction and go to idea B. GPT-2 is reported but does not decide (LayerNorm: rotation not free).
+- **Result:** pending.
+- **Logs/paths:** `/home/skalra/elasticrank/repo/jobs/s0c_{smoke,global}-<jobid>.out`; run dirs `/home/skalra/elasticrank/runs/S0c_<model>_<date>_6d0befc/` (`curves.jsonl`, `alloc.jsonl` = per-layer ranks for every (allocation, ρ, budget), reusable by S1, `summary.md`, `config.json`).
+- **Limits:** still per-layer reconstruction error (no compounding, no perplexity); the objective is the mean of relative errors, which weights every layer equally; q/k narrowing ignores RoPE; GPT-2 uses LayerNorm.
 
 ### F1 — Final ViT fronts
 - **Status:** PLANNED — scope fixed after E4b/E5/E6 (plan §8).
