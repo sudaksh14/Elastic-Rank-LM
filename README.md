@@ -58,9 +58,11 @@ INSIGHTS §1-2):
   re-ordering.
 - **S0b:** width alone (slicing in a shared basis) loses to DataSVD. Narrowing the residual and then
   factorising wins 2-4% at low budgets, and much more on GQA k/v projections.
-- **S0c (queued 2026-12-03):** tests the realistic version, with one residual width for the whole network
-  and rank allocated across layers. Its decision rule decides between S1 (perplexity fronts) and idea B
-  (spectral patches).
+- **S0c (done 2026-12-03):** with one residual width for the whole network and rank allocated across layers,
+  narrowing adds nothing: within ±1.6% of DataSVD at low budgets and worse above. S0b's gain was really a
+  budget-reallocation effect. Global rank allocation alone lowers DataSVD's error by 28-41% on TinyLlama,
+  so that is the baseline any new factorisation must beat. **Idea A is stopped.** The next option is
+  idea B (spectral patches on a trained FlexRank checkpoint), still to be decided.
 
 ## 4. Repository map
 
@@ -216,5 +218,5 @@ broken node: the `common.sh` scripts exit with code 4 in that case.
 3. Reproduce one finished result end to end to learn the workflow. Cheapest options: S0b on hipster
    (8 min on one L4; compare with the S0b journal entry) or E1 on DAS-6 (≤ 1 GPU-h; compare with E1).
 4. Pick up the next open item:
-   - Spectral track: the S0c result decides the next step (journal entry S0c has the rule).
+   - Spectral track: idea A is stopped (S0c); next is idea B or closing the track (journal S0c, Decision log).
    - ViT track: "Next steps" at the end of the journal (E5b first).
