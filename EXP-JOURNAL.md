@@ -28,7 +28,7 @@ Rules
 | E9 | LM diagnostics: additive error, TTFT/TPOT, KV reuse | PLANNED | E8 | DAS-6 | 3–6 | 2026-10-06 |
 | E10 | Scalarization / non-convexity probe (RQ1 gate) | PLANNED | E8 | DAS-6 | 10–20 | 2026-10-06 |
 | S0 | Spectral diagnostics: SVD vs DCT / Haar / KLT at equal bits, no training | DONE (2026-11-15): DCT gate failed; KLT upper bound positive | — | hipster capacity (CPU) + performance (1 GPU) | ≤4 | 2026-11-13 |
-| S0b | Spectral diagnostics, shared absorbable residual rotation, held-out error | QUEUED (hipster 394793) | S0 | hipster capacity, 1 x L4 | ≤2 | 2026-11-16 |
+| S0b | Spectral diagnostics, shared absorbable residual rotation, held-out error | DONE (2026-11-17): rule not met (GPT-2 9/24, TinyLlama 22/42); width alone loses, shared rank wins at low budget | S0 | hipster capacity, 1 x L4 | ≤2 | 2026-12-03 |
 | F1 | Final ViT fronts | PLANNED | E4b, E5, E6 | DAS-6 | TBD | 2026-10-06 |
 | F2 | Final edge deployment | PLANNED | E7 | Jetson | 0 | 2026-10-06 |
 | F3 | Final LM fronts | PLANNED | E8–E10 | DAS-6 | TBD | 2026-10-06 |
@@ -401,8 +401,8 @@ Rules
 - **Next experiment:** S0b (shared-basis, held-out), then S1 perplexity fronts for the surviving variant.
 
 ### S0b — Spectral diagnostics with a shared residual rotation and held-out error
-- **Status:** QUEUED (job 394793, 2026-11-16; 729 jobs were pending in `capacity`, Slurm's `--test-only` start estimate was 2027-05-25 and is not trustworthy, S0 started within about a day on the same partition)
-- **Date:** submitted 2026-11-16
+- **Status:** DONE (job 394793 COMPLETED 2026-11-17 09:20, 7.6 min on hipster-cn013, rc 0). Analysed 2026-12-03.
+- **Date:** submitted 2026-11-16 · finished 2026-11-17
 - **Hypothesis:** S0 found that per-layer data-basis slices halve DataSVD's error but charged nothing for the rotations. If ONE pooled rotation of the residual stream (absorbable for RMSNorm models) plus unit selection on the free sides (MLP hidden units, head dims) plus least-squares compensation of dropped inputs still beats DataSVD on HELD-OUT tokens at equal stored parameters, the rank × width direction is alive. If not, it is dead.
 - **Code/config commit:** `2a0a69b` (branch `main`), script `spectral/diagnostics_shared.py`, job `slurm/hipster/s0b_gpu.sbatch`
 - **Command:**
@@ -414,10 +414,26 @@ Rules
 - **Hardware:** hipster `capacity`, 1 × L4 24 GB, 16 CPUs, limit 4 h (2x a 2 h pessimistic estimate), no `--mem`, no `--exclusive`; CUDA module `cuda/12.9.1`.
 - **Dataset:** fit on wikitext-2-raw train (128 × 512 tokens), held-out on wikitext-2-raw validation (64 × 512 tokens).
 - **Settings:** budgets 0.05–0.7 of dense parameters; residual-side kept fraction 0.05–1.0 (10 values), free-side kept fraction 0.1–1.0 (6 values); transforms: shared (pooled PCA of readers' inputs and writers' outputs), native (coordinates ranked by variance, no rotation), own (per-layer PCA, upper bound); rank variants at residual fraction 0.4 and 0.7. Candidate chosen by TRAIN error, TEST error reported.
-- **Result:** pending.
+- **Result:** the pre-registered rule is not met as written. Cells where a shared (absorbable) method beats DataSVD on held-out error: GPT-2 9 of 24, TinyLlama 22 of 42. The pattern is the same in both models: wins at budgets ≤ 0.10-0.20, losses at ≥ 0.30. The winner is almost always `shared_rank` (narrow the residual side, then Gram-weighted rank), not width.
+- **Metrics (mean relative held-out error over layers, ALL types):**
+  | Method | GPT-2 b=0.05 | b=0.10 | b=0.30 | b=0.70 | TinyLlama b=0.05 | b=0.10 | b=0.30 | b=0.70 |
+  |---|---|---|---|---|---|---|---|---|
+  | DataSVD | 0.314 | 0.255 | 0.135 | 0.028 | 0.372 | 0.299 | 0.159 | 0.037 |
+  | shared_rank | 0.306 | 0.251 | 0.142 | 0.068 | 0.345 | 0.275 | 0.153 | 0.071 |
+  | shared_sel (width × units) | 0.336 | 0.299 | 0.178 | 0.072 | 0.369 | 0.340 | 0.183 | 0.090 |
+  | shared_slice (width only) | 0.368 | 0.368 | 0.199 | 0.126 | 0.417 | 0.417 | 0.215 | 0.133 |
+  | own_sel (per-layer PCA, not absorbable) | 0.276 | 0.239 | 0.107 | 0.046 | 0.296 | 0.270 | 0.121 | 0.062 |
+  - Per layer (records.jsonl, analysed 2026-12-03): median shared_rank / DataSVD error ratio is 0.96-0.98 at b ≤ 0.10 (a 2-4% gain), about 1.0 at 0.20, 1.02-1.05 at 0.30. The TinyLlama mean gain of best-of(shared_rank, DataSVD) is 12-13% at b ≤ 0.20, driven by the GQA `k_proj`/`v_proj` (256 × 2048): v_proj wins 11/11 layers at every budget up to 0.5 (e.g. 0.287 vs 0.421 at b = 0.20), k_proj wins up to 0.5. Writers (`o_proj`, `down_proj`, GPT-2 `c_proj`) lose from b = 0.20.
+  - Held-out is not an issue: train/test gaps are 0.01-0.03 for all methods, and the sign of shared_rank vs DataSVD agrees between train and test in 273/288 (GPT-2) and 435/462 (TinyLlama) cases.
+- **Interpretation:**
+  1. **Width alone is dead.** With one shared rotation, slicing (with or without unit selection and compensation) loses to DataSVD at every budget in aggregate. The S0 result "a data-basis slice halves DataSVD's error" came from the free per-layer rotations (`own_*` still wins, but cannot be absorbed).
+  2. **The losses of shared_rank at b ≥ 0.30 are partly a grid artifact.** `RANK_RHO = [0.4, 0.7]` ([diagnostics_shared.py:47](spectral/diagnostics_shared.py#L47)), and from b = 0.20 on almost every layer picks the largest ρ = 0.7, so the error floor is set by the 30% of residual directions that are always dropped. With ρ = 1.0 in the grid, shared_rank contains DataSVD (rotation-invariant), so it can only tie or win on train.
+  3. **It is also optimistic in one way.** ρ is picked per layer (0.4 for some layers, 0.7 for others at the same budget), but a real network has ONE residual width. Per-layer errors also compound.
+  4. What remains is a small, consistent low-budget gain from narrowing the residual before the rank factorisation, and a large gain on GQA k/v projections.
 - **Logs/checkpoint paths:** `/home/skalra/elasticrank/repo/jobs/s0b_shared-394793.out`; run dirs `/home/skalra/elasticrank/runs/S0b_<model>_<date>_2a0a69b/` (`records.jsonl`, `summary.md`, `config.json`).
 - **What worked:** self-test on the login node (rotation invariance of the Gram-weighted rank error, per-row error decomposition equals the direct trace formula, compensation never hurts on the fitting split, cumulative-sum formula for writers).
 - **Decision rule:** continue to S1 (perplexity of the composed model, untrained) only if a shared-basis method beats DataSVD on held-out error in most (layer type, budget) cells and in most layers; otherwise stop the rank × width direction and fall back to idea B.
+- **Decision (proposed, 2026-12-03, awaiting user):** stop the width variant (slice/selection) of the rank × width direction. Do not stop residual narrowing combined with rank yet: run S0c (fixed grid, one global ρ per model) before committing to S1.
 - **Limits to keep in mind:** error is per layer and independent (residual width is really one number for the whole network, and errors compound); no perplexity; attention head structure and RoPE are ignored for q/k selection; GPT-2 uses LayerNorm, so its rotation is not free without the mean-removal rewrite (TinyLlama is the clean case).
 
 ### F1 — Final ViT fronts
